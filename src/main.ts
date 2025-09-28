@@ -113,6 +113,7 @@ const axesHelper = new THREE.AxesHelper(0.3);
 scene.add(axesHelper);
 
 const bodyMeshPairs: BodyMeshPair[] = [];
+const legAssemblies: LegAssembly[] = [];
 
 function registerPair(body: CANNON.Body, mesh: THREE.Object3D) {
   bodyMeshPairs.push({ body, mesh });
@@ -229,9 +230,86 @@ function updateDerivedParams() {
   derivedParams.forwardDistancePerCycle = derivedParams.stepForward - derivedParams.stepBackward;
   derivedParams.bodyAdvanceSpeed =
     (derivedParams.forwardDistancePerCycle / gaitParams.gaitPeriod) * gaitParams.speedMultiplier;
+  updateLegPhaseOffsets();
 }
 
 updateDerivedParams();
+
+const legLabels: LegLabel[] = ['Leg 1', 'Leg 2', 'Leg 3', 'Leg 4'];
+
+const gaitPhasePresets: { speed: number; offsets: Record<LegLabel, number> }[] = [
+  {
+    speed: 0.6,
+    offsets: { 'Leg 1': 0, 'Leg 2': 0.5, 'Leg 3': 0.75, 'Leg 4': 0.25 },
+  },
+  {
+    speed: 1.2,
+    offsets: { 'Leg 1': 0, 'Leg 2': 0.5, 'Leg 3': 0, 'Leg 4': 0.5 },
+  },
+  {
+    speed: 2.0,
+    offsets: { 'Leg 1': 0, 'Leg 2': 0.4, 'Leg 3': 0.6, 'Leg 4': 0.8 },
+  },
+];
+
+function wrapPhase(value: number) {
+  const wrapped = value % 1;
+  return wrapped < 0 ? wrapped + 1 : wrapped;
+}
+
+function lerpPhase(a: number, b: number, t: number) {
+  let diff = wrapPhase(b - a);
+  if (diff > 0.5) {
+    diff -= 1;
+  }
+  return wrapPhase(a + diff * t);
+}
+
+function computePhaseOffsetsBySpeed(speed: number): Record<LegLabel, number> {
+  if (gaitPhasePresets.length === 0) {
+    return { 'Leg 1': 0, 'Leg 2': 0, 'Leg 3': 0, 'Leg 4': 0 };
+  }
+
+  let lower = gaitPhasePresets[0];
+  let upper = gaitPhasePresets[gaitPhasePresets.length - 1];
+
+  if (speed <= lower.speed) {
+    return { ...lower.offsets };
+  }
+
+  for (let i = 1; i < gaitPhasePresets.length; i += 1) {
+    const preset = gaitPhasePresets[i];
+    if (speed <= preset.speed) {
+      upper = preset;
+      lower = gaitPhasePresets[i - 1];
+      break;
+    }
+    lower = preset;
+  }
+
+  if (speed >= gaitPhasePresets[gaitPhasePresets.length - 1].speed) {
+    return { ...gaitPhasePresets[gaitPhasePresets.length - 1].offsets };
+  }
+
+  const range = Math.max(upper.speed - lower.speed, 1e-4);
+  const t = Math.min(Math.max((speed - lower.speed) / range, 0), 1);
+  const result = { ...lower.offsets } as Record<LegLabel, number>;
+  for (const label of legLabels) {
+    result[label] = lerpPhase(lower.offsets[label], upper.offsets[label], t);
+  }
+  return result;
+}
+
+function updateLegPhaseOffsets() {
+  if (legAssemblies.length === 0) {
+    return;
+  }
+  const commandedSpeed = Math.abs(derivedParams.bodyAdvanceSpeed);
+  const offsets = computePhaseOffsetsBySpeed(commandedSpeed);
+  for (const leg of legAssemblies) {
+    leg.phaseOffset = wrapPhase(offsets[leg.label]);
+  }
+}
 
 type ControlConfig = {
   key: keyof GaitParams;
@@ -468,6 +546,8 @@ function createLeg(label: LegLabel, offsetX: number, offsetZ: number, phaseOffse
     },
   };
 
+  legAssemblies.push(leg);
+
   return leg;
 }
 
@@ -476,7 +556,7 @@ const leg2 = createLeg('Leg 2', hipOffsetX, hipOffsetZ, 0.5);
 const leg3 = createLeg('Leg 3', -hipOffsetX, hipOffsetZ, 0.75);
 const leg4 = createLeg('Leg 4', -hipOffsetX, -hipOffsetZ, 0.25);
 
-const legAssemblies = [leg1, leg2, leg3, leg4];
+updateLegPhaseOffsets();
 
 const mainBodyBasePosition = new THREE.Vector3(0, mainBodyStartHeight, 0);
 
